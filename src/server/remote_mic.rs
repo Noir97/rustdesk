@@ -13,6 +13,11 @@ use std::{
 };
 
 const ENDPOINT: &str = "RD Mic Lab";
+// A desktop voice frame spans 10 ms. Reserve enough room for a delayed
+// burst without clearing the whole playout buffer on catch-up.
+const SAMPLES_PER_MS: usize = 48;
+const PREFILL: usize = 120 * SAMPLES_PER_MS;
+const QUEUE_MS: usize = 240;
 static BUSY: AtomicBool = AtomicBool::new(false);
 struct Lease;
 impl Drop for Lease {
@@ -46,7 +51,7 @@ impl Session {
             .ok()?;
         let lease = Lease;
         let (ready, checked) = mpsc::sync_channel(1);
-        let (tx, rx) = mpsc::sync_channel(8);
+        let (tx, rx) = mpsc::sync_channel(QUEUE_MS / 10);
         let alive = Arc::new(AtomicBool::new(true));
         let run = alive.clone();
         let worker = std::thread::Builder::new()
@@ -108,29 +113,18 @@ fn serve(rx: Receiver<Packet>, ready: SyncSender<()>, alive: Arc<AtomicBool>) ->
         return Err(anyhow!("ambiguous or unsupported RD Mic Lab endpoint"));
     }
     // Use the enumerated device, never default_output_device(). Do not change the HAL buffer size.
-    let pcm = Arc::new(ArrayQueue::<f32>::new(5760));
+    let pcm = Arc::new(ArrayQueue::<(u64, f32)>::new(QUEUE_MS * SAMPLES_PER_MS));
     let reader = pcm.clone();
     let enabled = alive.clone();
     let on_error = alive.clone();
-    let mut primed = false;
+    let mut playout = Playout::default();
     let stream = device.build_output_stream(
         &fmt.config(),
         move |dst: &mut [f32], _: &cpal::OutputCallbackInfo| {
-            dst.fill(0.);
-            if !enabled.load(Ordering::Acquire) {
-                return;
-            }
-            if !primed && reader.len() < 960 {
-                return;
-            }
-            primed = true;
-            for s in dst {
-                if let Some(sample) = reader.pop() {
-                    *s = sample;
-                } else {
-                    primed = false;
-                    break;
-                }
+            if enabled.load(Ordering::Acquire) {
+                playout.render(&reader, dst);
+            } else {
+                dst.fill(0.);
             }
         },
         move |_| on_error.store(false, Ordering::Release),
@@ -142,6 +136,7 @@ fn serve(rx: Receiver<Packet>, ready: SyncSender<()>, alive: Arc<AtomicBool>) ->
     if ready.send(()).is_err() {
         return Ok(());
     }
+    let mut sequence = 0u64;
     while alive.load(Ordering::Acquire) {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(Packet::Reset) => {
@@ -149,15 +144,15 @@ fn serve(rx: Receiver<Packet>, ready: SyncSender<()>, alive: Arc<AtomicBool>) ->
                 while pcm.pop().is_some() {}
             }
             Ok(Packet::Audio(at, bytes)) => {
+                let count = decoder.decode_float(&bytes, &mut samples, false)?;
                 if at.elapsed() > Duration::from_millis(100) {
+                    sequence += count as u64;
                     continue;
                 }
-                let count = decoder.decode_float(&bytes, &mut samples, false)?;
-                if pcm.len() + count > pcm.capacity() {
-                    while pcm.pop().is_some() {}
-                }
                 for &s in &samples[..count] {
-                    let _ = pcm.push(s.clamp(-1., 1.));
+                    // Keep the newest audio when the device clock lags.
+                    pcm.force_push((sequence, s.clamp(-1., 1.)));
+                    sequence += 1;
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -165,4 +160,72 @@ fn serve(rx: Receiver<Packet>, ready: SyncSender<()>, alive: Arc<AtomicBool>) ->
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Playout {
+    next: Option<u64>,
+    silent: usize,
+}
+
+impl Playout {
+    fn render(&mut self, pcm: &ArrayQueue<(u64, f32)>, dst: &mut [f32]) {
+        dst.fill(0.);
+        // Bound work in the device callback even if the producer keeps pushing.
+        let available = pcm.len();
+        if dst.is_empty() || (self.next.is_none() && available < PREFILL) {
+            return;
+        }
+        let mut filled = 0;
+        for _ in 0..available {
+            let Some((seq, value)) = pcm.pop() else {
+                break;
+            };
+            if self.next.is_some_and(|next| seq < next) {
+                continue;
+            }
+            dst[filled] = value;
+            self.next = Some(seq + 1);
+            self.silent = 0;
+            filled += 1;
+            if filled == dst.len() {
+                return;
+            }
+        }
+        // Time rendered as silence has passed. Playing a late burst in full
+        // would delay every subsequent word for the rest of the call.
+        let gap = dst.len() - filled;
+        self.silent += gap;
+        self.next = if self.silent >= 500 * SAMPLES_PER_MS {
+            // The upstream zero gate can stop sending frames altogether.
+            None
+        } else {
+            self.next.map(|next| next + gap as u64)
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_audio_does_not_shift_the_rest_of_the_call() {
+        let pcm = ArrayQueue::new(PREFILL);
+        let mut playout = Playout::default();
+        for i in 0..PREFILL {
+            pcm.push((i as u64, 0.25)).unwrap();
+        }
+        let mut first = vec![0.; PREFILL + 480];
+        playout.render(&pcm, &mut first);
+        assert!(first[..PREFILL].iter().all(|&s| s == 0.25));
+        assert!(first[PREFILL..].iter().all(|&s| s == 0.));
+        for i in 0..960 {
+            let value = if i < 480 { 0.5 } else { 0.75 };
+            pcm.push(((PREFILL + i) as u64, value)).unwrap();
+        }
+        let mut resumed = [0.; 480];
+        playout.render(&pcm, &mut resumed);
+        assert_eq!(resumed, [0.75; 480]);
+    }
 }
