@@ -1,10 +1,12 @@
 # RustDesk remote microphone for macOS
 
-**Experimental source only.** This independent fork targets remote development. It lets a controlled Mac receive a controller's voice as a selectable microphone. Synthetic audio from a Windows test sender reached a macOS virtual input through the RustDesk receiver in a test harness. Full desktop sessions and installable builds remain unverified.
+**[Download 0.1.0-alpha.1 for Windows x64 and macOS arm64](https://github.com/Noir97/rustdesk/releases/tag/remote-mic-0.1.0-alpha.1)** · Independent experimental fork of RustDesk 1.5.5. On the Mac, install the separate RD Mic Lab device and choose **远端麦克风** for the incoming call. Choose **RD Mic Lab** in the target app. The ordinary call button keeps its original behavior.
+
+**Privacy:** Use only with informed participants. This mode pauses return audio for that session. Other system audio capture and concurrent remote sessions may still hear the signal. Use a single session and avoid sensitive speech. The builds have no production signing or notarization.
 
 [Development guide](remote-mic/README.md) · [Downloads and releases](https://github.com/Noir97/rustdesk/releases) · [Report an issue](https://github.com/Noir97/rustdesk/issues) · [Contribute](https://github.com/Noir97/rustdesk/pulls)
 
-**实验性源码，尚无可用安装包。** 目标是让被控 Mac 的录音、听写或会议应用选择控制端麦克风。原型使用单向语音，开启后暂停 Mac 回传音频。Windows 生成的测试音已通过 RustDesk 接收端测试程序进入 Mac 的系统虚拟输入。完整桌面会话、真实语音和 Mac → Mac 仍待验证。欢迎在本仓库的 `mic-redirection` 分支参与开发。
+**[下载 Windows 和 Mac 开发者预发布版](https://github.com/Noir97/rustdesk/releases/tag/remote-mic-0.1.0-alpha.1)**。Mac 另需安装 RD Mic Lab 虚拟设备。双方知情同意后，Windows 发起语音通话，Mac 选择「远端麦克风」，再在目标应用中选择 RD Mic Lab。仅支持单向输入，本会话的 Mac 声音回传会暂停。请关闭其他远控和系统音频采集，防止声音被其他会话听到。已在真实桌面连接中使用合成音验证，未测试真人语音或语音识别。欢迎在 `mic-redirection` 分支参与开发。
 
 The original RustDesk README follows. Its download links point to upstream builds, which do not include this prototype.
 

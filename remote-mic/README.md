@@ -2,7 +2,7 @@
 
 [中文说明](#中文说明) · [Releases](https://github.com/Noir97/rustdesk/releases) · [Issues](https://github.com/Noir97/rustdesk/issues) · [Pull requests](https://github.com/Noir97/rustdesk/pulls)
 
-This is an independent, experimental fork of [RustDesk 1.5.5](https://github.com/rustdesk/rustdesk/tree/1.5.5). Synthetic audio has reached a system input on an Apple Silicon Mac. Full desktop sessions and installable binaries remain unverified. The repository [licence](../LICENCE) applies.
+This is an independent, experimental fork of [RustDesk 1.5.5](https://github.com/rustdesk/rustdesk/tree/1.5.5). [Developer preview 0.1.0-alpha.1](https://github.com/Noir97/rustdesk/releases/tag/remote-mic-0.1.0-alpha.1) includes the Windows x64 and Mac arm64 applications, a separate experimental HAL driver, build records and checksums. Read the setup and removal notes before testing. The repository [licence](../LICENCE) applies.
 
 ## What to try
 
@@ -18,9 +18,11 @@ An Apple Silicon run passed 2,000 synthetic 10 ms Opus packets at five sample ra
 
 ## Cross-machine lab results
 
-A Windows x64 test program generated tones and silence, encoded them as Opus and sent RustDesk voice and audio messages over SSH. A test process on macOS passed the messages through a local RustDesk stream into the connection handler with an existing session simulated. The receiver used CPAL to feed the installed RD Mic Lab device. An independent Core Audio process verified the virtual input by UID and transport type. Neither side opened a physical microphone.
+A complete Windows desktop test build connected with `--connect` to an isolated Mac RustDesk server over direct TCP inside an SSH tunnel. It authenticated, decoded a generated desktop frame and initiated a voice call. The Mac connection manager accepted it through the Dart bridge. An independent Core Audio detector read the virtual input. Six seconds and sixty seconds both passed, including 4,200/4,200 sampled tone windows and 30/30 post-stop silence windows in the long run.
 
-This exercised call acceptance, permission denial, single-session enforcement, loss of audio permission and disconnect. It did not exercise the Windows desktop app, real authentication, a direct or relayed desktop connection, the local consent UI or a third-party meeting app.
+These tests used an instrumented controller, generated test tones, an isolated display source and programmatic call controls. The Mac attenuated the test signal before virtual output and the detector normalized it in memory. The preview binaries have normal input and gain. Both passed version checks. The synthetic tests did not measure speech quality, exercise a relay, verify recognition or test two people using unmodified desktop binaries together.
+
+**Other audio sessions may hear the signal.** A test tone was reported audible during a separate concurrent remote session. The exact route remains unconfirmed. Use an isolated test setup with no other system audio capture or remote sessions.
 
 The receiver prebuffers 120 ms of audio and skips samples whose playback time has passed. A long network stall still causes a gap. To run the regression on a Mac with the RustDesk build dependencies ready, use the following command from the repository root. It needs no audio device.
 
@@ -57,7 +59,7 @@ Please target **Noir97/rustdesk → mic-redirection** when opening pull requests
 
 ## Release checklist
 
-The download location for this fork is [GitHub Releases](https://github.com/Noir97/rustdesk/releases). Until a tested binary is attached, GitHub's source archives are for developers only.
+Use the assets on the [pre-release page](https://github.com/Noir97/rustdesk/releases/tag/remote-mic-0.1.0-alpha.1). The following checks remain for wider use.
 
 - Build from a recorded commit. Verify HAL enumeration, device selection in at least two apps and clean removal. Verify desktop microphone permission on each controller.
 - Exercise a real Windows-to-Mac session, then Mac-to-Mac. Test direct and relayed connections, normal voice calls, denied requests, mute, headset removal, sleep and reconnect. Confirm no feedback or unintended recording.
@@ -65,9 +67,9 @@ The download location for this fork is [GitHub Releases](https://github.com/Noir
 
 ## 中文说明
 
-从 [Releases](https://github.com/Noir97/rustdesk/releases) 查看本分支后续发行包。目前只有实验源码。原版安装包不包含本功能，GitHub 自动生成的源码压缩包也不能直接安装。
+从 [Releases](https://github.com/Noir97/rustdesk/releases) 查看本分支后续发行包。目前提供 Windows x64、Mac arm64 和单独的实验驱动，均未做正式签名发行。原版安装包不包含本功能，GitHub 自动生成的源码压缩包也不能直接安装。
 
 1. 已有 Apple 开发工具与 Opus 的 Mac 可以先跑上面的离线测试。不需要系统安装驱动，不使用真实麦克风。
 2. 设计上由控制端发起语音通话，被控 Mac 明确选择“远端麦克风”，再让目标应用选择 RD Mic Lab 输入。仅支持单向验证，Mac 回传声音会暂停。普通语音接听仍是单独选项。
-3. Windows 合成音已通过测试连接进入 Mac 上安装的 RD Mic Lab，独立进程从系统输入读回了测试音。跨机传输采用 SSH，尚未通过两个桌面客户端建立会话。接收端预缓冲 120 毫秒，长时间卡顿仍可能丢音。还需验证真实会话、录音应用、静音、拔耳机和重连。两台 Mac 之间的系统声音传输也应与麦克风重定向分开验收。
+3. Windows 实验客户端已在真实桌面协议会话里完成临时口令登录、测试画面解码和虚拟输入传输。未验证真实语音、语音识别和中继。并行运行的其他远程会话可能听到虚拟输入的声音。请先停止其他系统音频采集，不要传输敏感内容。接收端预缓冲 120 毫秒，长时间卡顿仍可能丢音。
 4. 欢迎向本仓库的 mic-redirection 分支提交 PR。请附系统版本、设备格式、复现步骤和测试结果，避免上传连接凭据、原始录音和未脱敏日志。
