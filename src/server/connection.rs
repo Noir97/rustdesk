@@ -457,6 +457,8 @@ pub struct Connection<'a> {
     from_switch: bool,
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
+    #[cfg(target_os = "macos")]
+    remote_mic: Option<super::remote_mic::Session>,
     options_in_login: Option<OptionMessage>,
     #[cfg(not(any(target_os = "ios")))]
     pressed_modifiers: HashSet<rdev::Key>,
@@ -689,6 +691,8 @@ impl Connection<'_> {
             audio_sender: None,
             voice_call_request_timestamp: None,
             voice_calling: false,
+            #[cfg(target_os = "macos")]
+            remote_mic: None,
             options_in_login: None,
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
@@ -893,6 +897,10 @@ impl Connection<'_> {
                                 }
                             } else if &name == "audio" {
                                 conn.audio = enabled;
+                                #[cfg(target_os = "macos")]
+                                if !enabled && conn.remote_mic.is_some() {
+                                    conn.abort_remote_mic().await;
+                                }
                                 conn.send_permission(Permission::Audio, enabled).await;
                                 if conn.authorized {
                                     if let Some(s) = conn.server.upgrade() {
@@ -1049,6 +1057,10 @@ impl Connection<'_> {
                             msg.set_misc(misc);
                             conn.send(msg).await;
                         }
+                        #[cfg(target_os = "macos")]
+                        ipc::Data::AcceptRemoteMic => {
+                            conn.accept_remote_mic().await;
+                        }
                         ipc::Data::VoiceCallResponse(accepted) => {
                             conn.handle_voice_call(accepted).await;
                         }
@@ -1163,6 +1175,14 @@ impl Connection<'_> {
                     #[allow(unused_mut)]
                     let mut msg = value;
 
+                    // Suppress return audio already queued before unsubscribe, also on
+                    // any other connection until the single-session check runs.
+                    #[cfg(target_os = "macos")]
+                    if super::remote_mic::busy()
+                        && matches!(msg.union.as_ref(), Some(message::Union::AudioFrame(_)))
+                    {
+                        continue;
+                    }
                     if latency > 1000 {
                         match &msg.union {
                             Some(message::Union::AudioFrame(_)) => {
@@ -1251,6 +1271,12 @@ impl Connection<'_> {
                     }
                 }
                 _ = second_timer.tick() => {
+                    #[cfg(target_os = "macos")]
+                    if conn.remote_mic.as_ref().is_some_and(|m| !m.healthy())
+                        || (conn.remote_mic.is_some() && Self::alive_conns().len() != 1)
+                    {
+                        conn.abort_remote_mic().await;
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -4139,6 +4165,18 @@ impl Connection<'_> {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            if !self.voice_calling || !self.audio_enabled() {
+                                return true;
+                            }
+                            if let Some(mic) = &mut self.remote_mic {
+                                if !mic.configure(format.sample_rate, format.channels) {
+                                    self.abort_remote_mic().await;
+                                }
+                                return true;
+                            }
+                        }
                         if !self.disable_audio {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
@@ -4240,6 +4278,18 @@ impl Connection<'_> {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        if !self.voice_calling || !self.audio_enabled() {
+                            return true;
+                        }
+                        if let Some(mic) = &self.remote_mic {
+                            if !mic.push(&frame.data) {
+                                self.abort_remote_mic().await;
+                            }
+                            return true;
+                        }
+                    }
                     if !self.disable_audio {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
@@ -4252,6 +4302,13 @@ impl Connection<'_> {
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {
+                        #[cfg(target_os = "macos")]
+                        if self.voice_calling || self.voice_call_request_timestamp.is_some()
+                            || super::remote_mic::busy()
+                        {
+                            self.send(new_voice_call_response(request.req_timestamp, false)).await;
+                            return true;
+                        }
                         self.voice_call_request_timestamp = Some(
                             NonZeroI64::new(request.req_timestamp)
                                 .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
@@ -5049,8 +5106,45 @@ impl Connection<'_> {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    async fn accept_remote_mic(&mut self) {
+        let Some(ts) = self.voice_call_request_timestamp.take() else { return; };
+        let mut mic = None;
+        if self.authorized && self.is_authed_remote_conn() && self.audio_enabled()
+            && !self.voice_calling && Self::alive_conns().len() == 1
+        {
+            mic = time::timeout(
+                Duration::from_millis(3500),
+                tokio::task::spawn_blocking(super::remote_mic::Session::open),
+            )
+                .await.ok().and_then(|result| result.ok()).flatten();
+        }
+        if mic.is_none() || Self::alive_conns().len() != 1 {
+            self.send_to_cm(Data::CloseVoiceCall("RD Mic Lab unavailable".into()));
+            self.send(new_voice_call_response(ts.get(), false)).await;
+            return;
+        }
+        self.audio_sender = None;
+        self.remote_mic = mic;
+        self.voice_calling = true;
+        // Never switch the Mac's capture service to its local microphone.
+        if let Some(s) = self.server.upgrade() {
+            s.write().unwrap().subscribe(super::audio_service::NAME, self.inner.clone(), false);
+        }
+        self.send_to_cm(Data::RemoteMicStarted);
+        self.send(new_voice_call_response(ts.get(), true)).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn abort_remote_mic(&mut self) {
+        self.close_voice_call().await;
+        self.send(new_voice_call_request(false)).await;
+    }
+
     pub async fn handle_voice_call(&mut self, accepted: bool) {
         if let Some(ts) = self.voice_call_request_timestamp.take() {
+            #[cfg(target_os = "macos")]
+            let accepted = accepted && !super::remote_mic::busy();
             let msg = new_voice_call_response(ts.get(), accepted);
             if accepted {
                 crate::audio_service::set_voice_call_input_device(
@@ -5078,6 +5172,21 @@ impl Connection<'_> {
     }
 
     pub async fn close_voice_call(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.voice_call_request_timestamp = None;
+            self.audio_sender = None;
+        }
+        #[cfg(target_os = "macos")]
+        if self.remote_mic.take().is_some() {
+            self.voice_calling = false;
+            self.send_to_cm(Data::CloseVoiceCall(String::new()));
+            if let Some(s) = self.server.upgrade() {
+                s.write().unwrap().subscribe(super::audio_service::NAME, self.inner.clone(),
+                    self.audio_enabled());
+            }
+            return;
+        }
         crate::audio_service::set_voice_call_input_device(None, true);
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
@@ -5164,6 +5273,10 @@ impl Connection<'_> {
         if let Ok(q) = o.disable_audio.enum_value() {
             if q != BoolOption::NotSet {
                 self.disable_audio = q == BoolOption::Yes;
+                #[cfg(target_os = "macos")]
+                if self.disable_audio && self.remote_mic.is_some() {
+                    self.abort_remote_mic().await;
+                }
                 if let Some(s) = self.server.upgrade() {
                     if self.is_authed_view_camera_conn() {
                         if self.voice_calling || !self.audio_enabled() {
@@ -5557,6 +5670,11 @@ impl Connection<'_> {
         //
         // We can add a (Vec<conn_id>, input device) to avoid this.
         // But it's not necessary now and we have to consider two audio services(client, server).
+        #[cfg(target_os = "macos")]
+        if self.remote_mic.take().is_none() {
+            crate::audio_service::set_voice_call_input_device(None, true);
+        }
+        #[cfg(not(target_os = "macos"))]
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock

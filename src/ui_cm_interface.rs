@@ -149,6 +149,7 @@ pub struct Client {
     pub from_switch: bool,
     pub in_voice_call: bool,
     pub incoming_voice_call: bool,
+    pub remote_mic_active: bool,
     #[serde(skip)]
     #[cfg(not(any(target_os = "ios")))]
     tx: UnboundedSender<Data>,
@@ -261,6 +262,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             tx,
             in_voice_call: false,
             incoming_voice_call: false,
+            remote_mic_active: false,
         };
         CLIENTS
             .write()
@@ -322,10 +324,11 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
     }
 
     #[cfg(not(target_os = "ios"))]
-    fn voice_call_started(&self, id: i32) {
+    fn voice_call_started(&self, id: i32, remote_mic: bool) {
         if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
             client.incoming_voice_call = false;
             client.in_voice_call = true;
+            client.remote_mic_active = remote_mic;
             self.ui_handler.update_voice_call_state(client);
         }
     }
@@ -343,6 +346,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
     fn voice_call_closed(&self, id: i32, _reason: &str) {
         if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
             client.incoming_voice_call = false;
+            client.remote_mic_active = false;
             client.in_voice_call = false;
             self.ui_handler.update_voice_call_state(client);
         }
@@ -665,7 +669,11 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     self.cm.show_elevation(show);
                                 }
                                 Data::StartVoiceCall => {
-                                    self.cm.voice_call_started(self.conn_id);
+                                    self.cm.voice_call_started(self.conn_id, false);
+                                }
+                                #[cfg(target_os = "macos")]
+                                Data::RemoteMicStarted => {
+                                    self.cm.voice_call_started(self.conn_id, true);
                                 }
                                 Data::VoiceCallIncoming => {
                                     self.cm.voice_call_incoming(self.conn_id);
@@ -953,7 +961,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                 break;
             }
             Some(Data::StartVoiceCall) => {
-                cm.voice_call_started(current_id);
+                cm.voice_call_started(current_id, false);
             }
             Some(Data::VoiceCallIncoming) => {
                 cm.voice_call_incoming(current_id);
@@ -1792,6 +1800,15 @@ pub fn elevate_portable(_id: i32) {
             allow_err!(s.tx.send(ipc::Data::DataPortableService(
                 ipc::DataPortableService::RequestStart
             )));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn accept_remote_mic(id: i32) {
+    if let Some(c) = CLIENTS.read().unwrap().get(&id) {
+        if c.authorized && c.incoming_voice_call && !c.disconnected {
+            allow_err!(c.tx.send(Data::AcceptRemoteMic));
         }
     }
 }

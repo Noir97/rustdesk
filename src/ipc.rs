@@ -429,6 +429,10 @@ pub enum Data {
     VoiceCallIncoming,
     StartVoiceCall,
     VoiceCallResponse(bool),
+    #[cfg(target_os = "macos")]
+    AcceptRemoteMic,
+    #[cfg(target_os = "macos")]
+    RemoteMicStarted,
     CloseVoiceCall(String),
     #[cfg(windows)]
     SyncWinCpuUsage(Option<f64>),

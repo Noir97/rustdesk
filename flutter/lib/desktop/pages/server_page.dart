@@ -892,7 +892,12 @@ class _CmControlPanel extends StatelessWidget {
           offstage: !client.inVoiceCall,
           child: Row(
             children: [
-              Expanded(
+              if (client.remoteMicActive)
+                const Expanded(
+                  child: Text('RD Mic Lab • 单向输入', textAlign: TextAlign.center),
+                )
+              else
+                Expanded(
                 child: buildButton(context,
                     color: MyTheme.accent,
                     onClick: null, onTapDown: (details) async {
@@ -990,6 +995,17 @@ class _CmControlPanel extends StatelessWidget {
                     text: "Accept",
                     textColor: Colors.white),
               ),
+              if (isMacOS && client.audio && client.type_() == ClientType.remote)
+                Expanded(
+                  child: buildButton(
+                    context,
+                    color: Colors.teal,
+                    onClick: () => bind.cmAcceptRemoteMic(id: client.id),
+                    text: '远端麦克风',
+                    tooltip: '仅将对方声音送入 RD Mic Lab，暂停向对方传输 Mac 音频',
+                    textColor: Colors.white,
+                  ),
+                ),
               Expanded(
                 child: buildButton(
                   context,

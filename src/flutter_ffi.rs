@@ -1794,6 +1794,13 @@ pub fn cm_handle_incoming_voice_call(id: i32, accept: bool) {
     crate::ui_cm_interface::handle_incoming_voice_call(id, accept);
 }
 
+pub fn cm_accept_remote_mic(id: i32) {
+    #[cfg(target_os = "macos")]
+    crate::ui_cm_interface::accept_remote_mic(id);
+    #[cfg(not(target_os = "macos"))]
+    let _ = id;
+}
+
 pub fn cm_close_voice_call(id: i32) {
     crate::ui_cm_interface::close_voice_call(id);
 }

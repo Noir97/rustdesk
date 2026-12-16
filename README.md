@@ -1,3 +1,15 @@
+# RustDesk remote microphone for macOS
+
+**Experimental source only.** This independent fork targets remote development. It lets a controlled Mac receive a controller's voice as a selectable microphone. No end-to-end success or installable release has been verified yet.
+
+[Development guide](remote-mic/README.md) · [Downloads and releases](https://github.com/Noir97/rustdesk/releases) · [Report an issue](https://github.com/Noir97/rustdesk/issues) · [Contribute](https://github.com/Noir97/rustdesk/pulls)
+
+**实验性源码，尚无可用安装包。** 目标是让被控 Mac 的录音、听写或会议应用选择控制端麦克风。原型使用单向语音，开启后暂停 Mac 回传音频。Windows → Mac 和 Mac → Mac 都有待真机验证。欢迎在本仓库的 `mic-redirection` 分支参与开发。
+
+The original RustDesk README follows. Its download links point to upstream builds, which do not include this prototype.
+
+---
+
 <p align="center">
   <img src="res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
   <a href="#raw-steps-to-build">Build</a> •

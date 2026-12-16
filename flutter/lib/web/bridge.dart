@@ -1221,6 +1221,10 @@ class RustdeskImpl {
     throw UnimplementedError("cmHandleIncomingVoiceCall");
   }
 
+  Future<void> cmAcceptRemoteMic({required int id, dynamic hint}) {
+    throw UnsupportedError("Remote microphone requires macOS");
+  }
+
   Future<void> cmCloseVoiceCall({required int id, dynamic hint}) {
     throw UnimplementedError("cmCloseVoiceCall");
   }
